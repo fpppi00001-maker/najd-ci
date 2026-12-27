@@ -74,6 +74,9 @@ jobs:
       - name: Publish the APK as a release asset in this public repo
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # gh resolves the repository from the git remote, and the checkout above is najd-app, so without this
+          # the release calls hit najd-app's API with najd-ci's token and get a 404.
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           APK=app/build/app/outputs/flutter-apk/app-release.apk
