@@ -1,0 +1,91 @@
+name: NAJD build
+
+# A public repository that carries ONLY this file: the source stays in the private repo fpppi00001-maker/najd-app,
+# which this workflow checks out with the secret NAJD_APP_TOKEN (Contents: read on najd-app and nothing else).
+# The APK is published as a release asset in this public repo, so the phone downloads it with no sign-in.
+# Trigger: workflow_dispatch only (write access here is required), so no fork can run it.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch or commit in fpppi00001-maker/najd-app
+        required: true
+        default: main
+      tag:
+        description: Release tag to publish the APK under
+        required: true
+        default: test-build
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    name: Release APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: fpppi00001-maker/najd-app
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.NAJD_APP_TOKEN }}
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.0'
+          channel: stable
+          cache: true
+
+      - name: Android SDK packages the build needs
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null
+          "$SDKMANAGER" "build-tools;34.0.0" "platforms;android-34" "cmake;3.22.1" > /dev/null
+
+      - name: Firebase config (optional)
+        env:
+          GS: ${{ secrets.NAJD_GOOGLE_SERVICES_JSON }}
+        run: |
+          mkdir -p app/android/app
+          if [ -n "$GS" ]; then
+            printf '%s' "$GS" > app/android/app/google-services.json
+            echo "firebase config written: this APK carries the push identity"
+          else
+            echo "no NAJD_GOOGLE_SERVICES_JSON secret: this APK will NOT receive push notifications"
+          fi
+
+      - name: Build, sign and verify the APK
+        run: bash ci/build-android.sh
+
+      - name: Keep the APK as an artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: najd-apk
+          path: app/build/app/outputs/flutter-apk/*.apk
+          if-no-files-found: error
+
+      - name: Publish the APK as a release asset in this public repo
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          APK=app/build/app/outputs/flutter-apk/app-release.apk
+          test -s "$APK"
+          VERSION=$(sed -nE 's/^version: *([^+]+)\+.*/\1/p' app/pubspec.yaml | head -1)
+          CODE=$(sed -nE 's/^version: *[^+]+\+([0-9]+).*/\1/p' app/pubspec.yaml | head -1)
+          TAG="${{ inputs.tag }}"
+          FILE="NAJD-${VERSION}-${TAG}.apk"
+          cp "$APK" "$FILE"
+          gh release delete "$TAG" --yes --cleanup-tag > /dev/null 2>&1 || true
+          gh release create "$TAG" "$FILE" \
+            --title "NAJD ${VERSION} (build ${CODE}) - ${TAG}" \
+            --notes "Built from fpppi00001-maker/najd-app at ${{ inputs.ref }} by the NAJD build workflow." \
+            --latest=false
+          echo "DOWNLOAD: $(gh release view "$TAG" --json assets -q '.assets[0].url')"
